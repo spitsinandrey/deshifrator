@@ -1,0 +1,4 @@
+streamlit
+requests
+PyJWT
+python-docx
