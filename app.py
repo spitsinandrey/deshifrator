@@ -49,16 +49,18 @@ def recognize_text(image_bytes, model_type, iam_token):
     if "Ошибка" in str(iam_token):
         return iam_token
         
-    folder_id = st.secrets["YANDEX_FOLDER_ID"]
+    # Кодируем картинку в Base64 (строка)
     encoded_image = base64.b64encode(image_bytes).decode('utf-8')
     
     url = "https://ocr.api.cloud.yandex.net/ocr/v1/recognizeText"
+    
+    # Для IAM-токена x-folder-id НЕ нужен (он нужен только для API-ключа)
     headers = {
-        "Authorization": f"Bearer {iam_token}".encode('utf-8'),
-        "x-folder-id": folder_id,
+        "Authorization": f"Bearer {iam_token}",
         "Content-Type": "application/json"
     }
     
+    # Формат строго по документации Yandex Vision
     payload = {
         "mimeType": "image",
         "languageCodes": ["ru", "en"],
@@ -68,10 +70,17 @@ def recognize_text(image_bytes, model_type, iam_token):
     
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=120)
+        # Если ошибка 400 - выводим текст ответа от Яндекса, чтобы понять причину
+        if response.status_code == 400:
+            return f"Ошибка 400 (детали): {response.text}"
+            
         response.raise_for_status()
         result = response.json()
-        if 'fullText' in result['result']['textAnnotation']:
+        
+        # Парсим результат
+        if 'fullText' in result.get('result', {}).get('textAnnotation', {}):
             return result['result']['textAnnotation']['fullText']
+            
         full_text = ""
         for block in result['result']['textAnnotation']['blocks']:
             for line in block['lines']:
