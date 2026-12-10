@@ -23,7 +23,21 @@ st.caption("Загрузите фотографию или скан рукопи
 # --- ПОЛУЧЕНИЕ ТОКЕНА YANDEX ---
 def get_iam_token():
     try:
-        private_key = st.secrets["YANDEX_IAM_KEY"]
+        # Получаем ключ из секретов
+        raw_key = st.secrets["YANDEX_IAM_KEY"]
+        
+        # 1. Убираем возможные кавычки, которые могли попасть в строку
+        clean_key = raw_key.replace('"', '').replace("'", "")
+        
+        # 2. Заменяем текстовые \n на реальные переносы строк
+        private_key = clean_key.replace("\\n", "\n").strip()
+        
+        # 3. Проверяем, что ключ начинается и заканчивается правильными маркерами
+        if not private_key.startswith("-----BEGIN PRIVATE KEY-----"):
+            return "Ошибка: Ключ не начинается с -----BEGIN PRIVATE KEY-----"
+        if not private_key.endswith("-----END PRIVATE KEY-----"):
+            return "Ошибка: Ключ не заканчивается на -----END PRIVATE KEY-----"
+        
         service_account_id = "aje0bta81d1sm41o5b20a" 
         key_id = "ajecll4f8bt7u8lks5gu" 
         
@@ -34,15 +48,17 @@ def get_iam_token():
             "iat": now,
             "exp": now + 3600
         }
+        
+        # Создаем JWT
         encoded_token = jwt.encode(payload, private_key, algorithm='PS256', headers={'kid': key_id})
         
+        # Обмениваем на IAM-токен
         url = "https://iam.api.cloud.yandex.net/iam/v1/tokens"
         resp = requests.post(url, json={"jwt": encoded_token})
         resp.raise_for_status()
         return resp.json()["iamToken"]
     except Exception as e:
-        st.error(f"Ошибка авторизации: {e}")
-        return None
+        return f"Ошибка токена: {e}"
 
 # --- РАСПОЗНАВАНИЕ ---
 def recognize_text(image_bytes, model_type):
