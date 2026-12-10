@@ -1,4 +1,4 @@
 streamlit
 requests
-PyJWT
+PyJWT[crypto]
 python-docx
