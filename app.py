@@ -3,30 +3,23 @@ import requests
 import jwt
 import time
 import base64
-import json
 from io import BytesIO
 import docx
 
-# --- НАСТРОЙКА ДИЗАЙНА ---
 st.set_page_config(page_title="Расшифровка архивных документов", page_icon="📜", layout="wide")
 st.title("📜 Расшифровка архивных документов")
 
-# --- ЗАГРУЗКА JSON-КЛЮЧА ---
-st.sidebar.header("🔑 Настройки доступа")
-uploaded_json = st.sidebar.file_uploader("Загрузите JSON-файл с ключом (authorized key)", type=["json"])
-
-def get_iam_token(uploaded_json_file):
-    if uploaded_json_file is None:
-        return "Ошибка: Загрузите JSON-файл с ключом в боковой панели."
-    
+# --- ПОЛУЧЕНИЕ ТОКЕНА ИЗ SECRETS ---
+def get_iam_token():
     try:
-        # Читаем JSON напрямую
-        key_data = json.load(uploaded_json_file)
-        private_key = key_data["private_key"]
-        key_id = key_data["id"]
-        service_account_id = key_data["service_account_id"]
+        raw_key = st.secrets["YANDEX_IAM_KEY"]
+        # Заменяем текстовые \n на реальные переносы строк
+        private_key = raw_key.replace("\\n", "\n").strip()
         
-        # Формируем JWT
+        # Эти данные можно взять из JSON-файла, но лучше хранить в Secrets
+        service_account_id = st.secrets.get("YANDEX_SERVICE_ACCOUNT_ID", "aje0bta81d1sm41o5b20a")
+        key_id = st.secrets.get("YANDEX_KEY_ID", "ajecll4f8bt7u8lks5gu")
+        
         now = int(time.time())
         payload = {
             "aud": "https://iam.api.cloud.yandex.net/iam/v1/tokens",
@@ -36,7 +29,6 @@ def get_iam_token(uploaded_json_file):
         }
         encoded_token = jwt.encode(payload, private_key, algorithm='PS256', headers={'kid': key_id})
         
-        # Обмениваем на IAM-токен
         url = "https://iam.api.cloud.yandex.net/iam/v1/tokens"
         resp = requests.post(url, json={"jwt": encoded_token})
         resp.raise_for_status()
@@ -49,35 +41,32 @@ def recognize_text(image_bytes, model_type, iam_token):
     if "Ошибка" in str(iam_token):
         return iam_token
         
-    # Кодируем картинку в Base64 (строка)
     encoded_image = base64.b64encode(image_bytes).decode('utf-8')
     
     url = "https://ocr.api.cloud.yandex.net/ocr/v1/recognizeText"
-    
-    # Для IAM-токена x-folder-id НЕ нужен (он нужен только для API-ключа)
     headers = {
         "Authorization": f"Bearer {iam_token}",
         "Content-Type": "application/json"
     }
     
-    # Формат строго по документации Yandex Vision
+    # ИСПРАВЛЕНИЕ: правильные имена моделей Yandex Vision OCR
+    # Для печатного текста используется "page", для рукописного "handwritten"
+    model = "handwritten" if model_type == "handwritten" else "page"
+    
     payload = {
         "mimeType": "image",
         "languageCodes": ["ru", "en"],
-        "model": model_type,
+        "model": model,
         "content": encoded_image
     }
     
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=120)
-        # Если ошибка 400 - выводим текст ответа от Яндекса, чтобы понять причину
         if response.status_code == 400:
             return f"Ошибка 400 (детали): {response.text}"
-            
         response.raise_for_status()
         result = response.json()
         
-        # Парсим результат
         if 'fullText' in result.get('result', {}).get('textAnnotation', {}):
             return result['result']['textAnnotation']['fullText']
             
@@ -97,25 +86,29 @@ uploaded_file = st.file_uploader("Загрузите изображение (JPG
 if uploaded_file is not None:
     st.image(uploaded_file, caption="Загруженный документ", use_container_width=True)
     
-    doc_type = st.radio("Тип текста:", ["Рукописный", "Печатный"])
-    model = "handwritten" if doc_type == "Рукописный" else "printed"
+    doc_type = st.radio("Тип текста:", ["Рукописный (метрики, ревизские сказки)", "Печатный (книги, справки)"])
+    model = "handwritten" if "Рукописный" in doc_type else "printed"
     
     if st.button("🔍 Распознать текст"):
-        if uploaded_json is None:
-            st.error("Пожалуйста, загрузите JSON-файл с ключом в боковой панели слева.")
-        else:
-            with st.spinner("Отправляю в Yandex Vision..."):
-                # Получаем токен
-                token = get_iam_token(uploaded_json)
+        with st.spinner("Отправляю в Yandex Vision..."):
+            token = get_iam_token()
+            if "Ошибка" in str(token):
+                st.error(token)
+            else:
+                img_bytes = uploaded_file.getvalue()
+                result_text = recognize_text(img_bytes, model, token)
                 
-                if "Ошибка" in str(token):
-                    st.error(token)
-                else:
-                    img_bytes = uploaded_file.getvalue()
-                    result_text = recognize_text(img_bytes, model, token)
+                if "Ошибка" not in result_text:
+                    st.success("Текст успешно распознан!")
+                    st.text_area("Результат:", value=result_text, height=400)
                     
-                    if "Ошибка" not in result_text:
-                        st.success("Текст успешно распознан!")
-                        st.text_area("Результат:", value=result_text, height=400)
-                    else:
-                        st.error(result_text)
+                    # Кнопка скачивания в Word
+                    doc = docx.Document()
+                    doc.add_heading('Расшифровка документа', 0)
+                    doc.add_paragraph(result_text)
+                    buffer = BytesIO()
+                    doc.save(buffer)
+                    buffer.seek(0)
+                    st.download_button("📥 Скачать в Word (.docx)", data=buffer, file_name="raspoznanny_text.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                else:
+                    st.error(result_text)
