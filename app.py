@@ -63,15 +63,20 @@ def get_iam_token():
 # --- РАСПОЗНАВАНИЕ ---
 def recognize_text(image_bytes, model_type):
     iam_token = get_iam_token()
-    if not iam_token:
-        return "Не удалось получить токен."
+    if not iam_token or "Ошибка" in str(iam_token):
+        return iam_token
         
     folder_id = st.secrets["YANDEX_FOLDER_ID"]
     encoded_image = base64.b64encode(image_bytes).decode('utf-8')
     
     url = "https://ocr.api.cloud.yandex.net/ocr/v1/recognizeText"
+    
+    # ГЛАВНОЕ ИСПРАВЛЕНИЕ: Принудительно кодируем заголовок в байты (UTF-8)
+    # Это обходит проблему с latin-1 в requests
+    auth_header = f"Bearer {iam_token}".encode('utf-8')
+    
     headers = {
-        "Authorization": f"Bearer {iam_token}",
+        "Authorization": auth_header, # <-- Передаем байты, а не строку
         "x-folder-id": folder_id,
         "Content-Type": "application/json"
     }
@@ -79,7 +84,7 @@ def recognize_text(image_bytes, model_type):
     payload = {
         "mimeType": "image",
         "languageCodes": ["ru", "en"],
-        "model": model_type, # "handwritten" или "printed"
+        "model": model_type,
         "content": encoded_image
     }
     
@@ -88,6 +93,12 @@ def recognize_text(image_bytes, model_type):
         response.raise_for_status()
         result = response.json()
         
+        # Собираем текст
+        # Упрощенный способ (часто работает лучше для рукописей)
+        if 'fullText' in result['result']['textAnnotation']:
+            return result['result']['textAnnotation']['fullText']
+            
+        # Резервный способ (по блокам)
         full_text = ""
         for block in result['result']['textAnnotation']['blocks']:
             for line in block['lines']:
