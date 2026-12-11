@@ -12,13 +12,21 @@ st.title("📜 Расшифровка архивных документов")
 # --- ПОЛУЧЕНИЕ ТОКЕНА ИЗ SECRETS ---
 def get_iam_token():
     try:
-        raw_key = st.secrets["YANDEX_IAM_KEY"]
-        # Заменяем текстовые \n на реальные переносы строк
+        # 1. Читаем ключ и убираем возможные кавычки, которые могли попасть в строку
+        raw_key = st.secrets["YANDEX_IAM_KEY"].replace('"', '').replace("'", "")
+        
+        # 2. Заменяем текстовые \n на реальные переносы строк
         private_key = raw_key.replace("\\n", "\n").strip()
         
-        # Эти данные можно взять из JSON-файла, но лучше хранить в Secrets
-        service_account_id = st.secrets.get("YANDEX_SERVICE_ACCOUNT_ID", "aje0bta81d1sm41o5b20a")
-        key_id = st.secrets.get("YANDEX_KEY_ID", "ajecll4f8bt7u8lks5gu")
+        # 3. Проверяем, что ключ начинается и заканчивается правильными маркерами
+        if not private_key.startswith("-----BEGIN PRIVATE KEY-----"):
+            return "Ошибка: Ключ не начинается с -----BEGIN PRIVATE KEY-----"
+        if not private_key.endswith("-----END PRIVATE KEY-----"):
+            return "Ошибка: Ключ не заканчивается на -----END PRIVATE KEY-----"
+        
+        # Данные сервисного аккаунта (проверьте, что они совпадают с вашим JSON)
+        service_account_id = "aje0bta81d1sm41o5b20a" 
+        key_id = "ajecll4f8bt7u8lks5gu" 
         
         now = int(time.time())
         payload = {
@@ -27,15 +35,17 @@ def get_iam_token():
             "iat": now,
             "exp": now + 3600
         }
+        
+        # Создаем JWT
         encoded_token = jwt.encode(payload, private_key, algorithm='PS256', headers={'kid': key_id})
         
+        # Обмениваем на IAM-токен
         url = "https://iam.api.cloud.yandex.net/iam/v1/tokens"
         resp = requests.post(url, json={"jwt": encoded_token})
         resp.raise_for_status()
         return resp.json()["iamToken"]
     except Exception as e:
         return f"Ошибка токена: {e}"
-
 # --- РАСПОЗНАВАНИЕ ---
 def recognize_text(image_bytes, model_type, iam_token):
     if "Ошибка" in str(iam_token):
