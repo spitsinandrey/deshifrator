@@ -5,6 +5,7 @@ import time
 import base64
 from io import BytesIO
 import docx
+import re
 
 st.set_page_config(page_title="Расшифровка архивных документов", page_icon="📜", layout="wide")
 st.title("📜 Расшифровка архивных документов")
@@ -12,21 +13,34 @@ st.title("📜 Расшифровка архивных документов")
 # --- ПОЛУЧЕНИЕ ТОКЕНА ИЗ SECRETS ---
 def get_iam_token():
     try:
-        # 1. Читаем ключ и убираем возможные кавычки
-        raw_key = st.secrets["YANDEX_IAM_KEY"].replace('"', '').replace("'", "")
+        # 1. Получаем ключ и очищаем его от возможных лишних кавычек
+        raw_key = st.secrets["YANDEX_IAM_KEY"].strip()
         
+        # Убираем кавычки, если Streamlit их добавил (иногда бывает при копировании)
+        if raw_key.startswith('"') and raw_key.endswith('"'):
+            raw_key = raw_key[1:-1]
+        if raw_key.startswith("'") and raw_key.endswith("'"):
+            raw_key = raw_key[1:-1]
+            
         # 2. Заменяем текстовые \n на реальные переносы строк
         private_key = raw_key.replace("\\n", "\n").strip()
         
-        # 3. Проверяем, что ключ начинается и заканчивается правильными маркерами
+        # 3. Проверяем, что ключ начинается с правильного маркера
         if not private_key.startswith("-----BEGIN PRIVATE KEY-----"):
-            return "Ошибка: Ключ не начинается с -----BEGIN PRIVATE KEY-----"
-        if not private_key.endswith("-----END PRIVATE KEY-----"):
-            return "Ошибка: Ключ не заканчивается на -----END PRIVATE KEY-----"
+            return "Ошибка: Ключ не начинается с -----BEGIN PRIVATE KEY----- (проверьте Secrets)"
         
-        # Данные сервисного аккаунта (проверьте, что они совпадают с вашим JSON)
-        service_account_id = "aje0bta81d1sm41o5b20a" 
-        key_id = "aje7s6rcpe92p88bes2c" 
+        # 4. Автоматически вытаскиваем Key ID из текста ключа (Яндекс пишет его в первой строке)
+        # Ищем строку вида: -----BEGIN PRIVATE KEY-----\nPLEASE DO NOT REMOVE THIS LINE! Yandex.Cloud SA Key ID <aje7s...>
+        key_id_match = re.search(r'Yandex\.Cloud SA Key ID <([^>]+)>', private_key)
+        if key_id_match:
+            key_id = key_id_match.group(1)
+        else:
+            # Если не нашли в тексте, используем тот, что на скриншоте
+            key_id = "aje7s6rcpe92p88bes2c" 
+            
+        # 5. ID сервисного аккаунта (берем из JSON файла)
+        # Если в Secrets есть переменная, берем ее, иначе используем жестко заданную
+        service_account_id = st.secrets.get("YANDEX_SERVICE_ACCOUNT_ID", "aje0bta81d1sm41o5b20a")
         
         now = int(time.time())
         payload = {
@@ -42,10 +56,15 @@ def get_iam_token():
         # Обмениваем на IAM-токен
         url = "https://iam.api.cloud.yandex.net/iam/v1/tokens"
         resp = requests.post(url, json={"jwt": encoded_token})
-        resp.raise_for_status()
+        
+        # Если ошибка - выводим текст от Яндекса
+        if resp.status_code != 200:
+            return f"Ошибка Яндекса ({resp.status_code}): {resp.text}"
+            
         return resp.json()["iamToken"]
     except Exception as e:
         return f"Ошибка токена: {e}"
+
 # --- РАСПОЗНАВАНИЕ ---
 def recognize_text(image_bytes, model_type, iam_token):
     if "Ошибка" in str(iam_token):
@@ -59,8 +78,7 @@ def recognize_text(image_bytes, model_type, iam_token):
         "Content-Type": "application/json"
     }
     
-    # ИСПРАВЛЕНИЕ: правильные имена моделей Yandex Vision OCR
-    # Для печатного текста используется "page", для рукописного "handwritten"
+    # Yandex Vision OCR: "handwritten" для рукописного, "page" для печатного
     model = "handwritten" if model_type == "handwritten" else "page"
     
     payload = {
@@ -77,9 +95,11 @@ def recognize_text(image_bytes, model_type, iam_token):
         response.raise_for_status()
         result = response.json()
         
+        # Пытаемся получить полный текст (обычно он есть в fullText)
         if 'fullText' in result.get('result', {}).get('textAnnotation', {}):
             return result['result']['textAnnotation']['fullText']
             
+        # Если нет, собираем по блокам
         full_text = ""
         for block in result['result']['textAnnotation']['blocks']:
             for line in block['lines']:
@@ -97,7 +117,8 @@ if uploaded_file is not None:
     st.image(uploaded_file, caption="Загруженный документ", use_container_width=True)
     
     doc_type = st.radio("Тип текста:", ["Рукописный (метрики, ревизские сказки)", "Печатный (книги, справки)"])
-    model = "handwritten" if "Рукописный" in doc_type else "printed"
+    # Передаем правильный тип модели
+    model_type = "handwritten" if "Рукописный" in doc_type else "page"
     
     if st.button("🔍 Распознать текст"):
         with st.spinner("Отправляю в Yandex Vision..."):
@@ -106,7 +127,7 @@ if uploaded_file is not None:
                 st.error(token)
             else:
                 img_bytes = uploaded_file.getvalue()
-                result_text = recognize_text(img_bytes, model, token)
+                result_text = recognize_text(img_bytes, model_type, token)
                 
                 if "Ошибка" not in result_text:
                     st.success("Текст успешно распознан!")
