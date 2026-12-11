@@ -26,7 +26,7 @@ def get_iam_token():
         
         # Данные сервисного аккаунта (проверьте, что они совпадают с вашим JSON)
         service_account_id = "aje0bta81d1sm41o5b20a" 
-        key_id = "ajecll4f8bt7u8lks5gu" 
+        key_id = "aje7s6rcpe92p88bes2c" 
         
         now = int(time.time())
         payload = {
